@@ -4,7 +4,7 @@ import numpy as np
 
 ACTION_VALUES = np.arange(0, 101, 10, dtype=np.int64)
 NUM_PRODUCTS = 3
-NUM_BRANCH_ACTIONS = 11  # order in {0, 10, ..., 100} per product
+NUM_BRANCH_ACTIONS = 5  # order in {80, 90, 100, 110, 120} per product
 
 # Bin edges used to build coarse one-hot ("tile-coding style") features.
 # These are hand-chosen around the reference demand means / inventory
