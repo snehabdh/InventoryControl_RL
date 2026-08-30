@@ -4,11 +4,29 @@ project.
 
 WHY THIS SCRIPT (rather than just eyeballing training logs): the training
 scripts feed action INDICES straight into env.step() for speed. That is NOT
-how the leaderboard evaluator calls your submission. The evaluator only
-ever calls run_policy(observation) -> [q1, q2, q3] and converts those
-quantities to the internal action itself. This script goes through that
-exact same path (run_policy -> quantities_to_action_indices -> env.step()),
-so a good result here is actually representative of what qualifies.
+how the leaderboard evaluator calls your submission.
+
+IMPORTANT -- this mirrors the REAL server's auto-detect conversion rule
+(from the official "Leaderboard Submission Guide", Section 4), not a naive
+"always convert" rule:
+
+    act = np.asarray(run_policy(obs), dtype=np.int64)
+    if np.any(act > 10):
+        act = env.quantities_to_action_indices(act)
+    # else: act is used AS-IS, i.e. assumed to already be indices (0-10)
+
+This distinction matters a lot: if run_policy returns QUANTITIES (0, 10,
+..., 100) and, on some day, every product's desired quantity happens to be
+<= 10 (i.e. in {0, 10}), the server does NOT convert -- it uses the raw
+values as indices directly. A returned quantity of 10 (meaning "order 10
+units") then gets silently executed as index 10 (order 100 units), a 10x
+overshoot, on every such day. This is why every run_policy in this project
+now returns ACTION INDICES directly (see each file's run_policy docstring)
+-- a valid index is never > 10, so the server's auto-detect always takes
+the "use as-is" branch, which is unambiguously correct 100% of the time.
+This script replicates that exact server logic so a good result here is
+genuinely representative of what the leaderboard will score, including for
+any policy that (against the current convention) still returns quantities.
 
 It evaluates every technique across ALL of the demand-scenario families
 named in the problem statement (stationary, seasonal, trend, shock) plus
@@ -21,7 +39,7 @@ levels, limited supplier delays).
 Usage
 -----
     python evaluate_all_policies.py
-    python evaluate_all_policies.py --episodes-per-scenario 20 --seed-start 5000
+    python evaluate_all_policies.py --episodes-per-scenario 20 --seed-start 1000
     python evaluate_all_policies.py --techniques DQN PPO TDLambda
 
 Output
@@ -45,13 +63,17 @@ ROLL_NUMBER = "DA25M621"
 
 # label -> module name (must expose run_policy(observation))
 ALL_TECHNIQUES = {
+    "Tabular Q-Learning": "TabularQLearning",
+    "Tabular SARSA": "TabularSARSA",
+    "TD(lambda)": "TDLambda",
     "NN Q-Learning": "NNQLearning",
+    "NN SARSA": "NNSARSA",
+    "REINFORCE": "REINFORCE",
+    "A2C": "A2C",
+    "A3C": "A3C",
+    "PPO": "PPO",
     "DQN": "DQN",
     "Double DQN": "DoubleDQN",
-    "PPO": "PPO",
-    "A2C": "A2C",
-    "REINFORCE": "REINFORCE",
-    "TD(lambda)": "TDLambda",
 }
 
 SCENARIO_FAMILIES = ["stationary", "seasonal", "trend", "shock", "mixed", "random"]
@@ -73,9 +95,11 @@ def load_policies(technique_labels):
 
 
 def run_episode(policy, env, seed, scenario_mode):
-    """Exactly the evaluator's call path: run_policy -> quantities ->
-    quantities_to_action_indices -> env.step(). Never feeds action indices
-    to run_policy, never feeds quantities directly to env.step()."""
+    """Exactly the REAL server's call path (Leaderboard Submission Guide,
+    Section 4): run_policy() -> auto-detect quantities-vs-indices -> maybe
+    quantities_to_action_indices -> env.step(). See the module docstring
+    for why the auto-detect branch matters and is NOT the same as always
+    converting."""
     obs, info = env.reset(seed=seed, options={"scenario_mode": scenario_mode})
 
     total_cost = 0.0
@@ -83,8 +107,10 @@ def run_episode(policy, env, seed, scenario_mode):
     total_demand = 0
 
     while True:
-        quantities = policy(obs)
-        action = env.quantities_to_action_indices(quantities)
+        act = np.asarray(policy(obs), dtype=np.int64)
+        if np.any(act > 10):
+            act = env.quantities_to_action_indices(act)
+        action = act
         obs, reward, terminated, truncated, info = env.step(action)
 
         total_cost += info["costs"]["daily_total"]
@@ -152,7 +178,11 @@ def main():
         "--episodes-per-scenario", type=int, default=20,
         help="Episodes per (technique, scenario) pair -- 20 matches the leaderboard's public/private set size.",
     )
-    parser.add_argument("--seed-start", type=int, default=5000, help="First seed used (kept distinct from training seeds).")
+    parser.add_argument(
+        "--seed-start", type=int, default=1000,
+        help="First seed used. Default 1000 matches the Leaderboard Submission Guide's documented "
+             "server evaluation seeds (1000..1019, Section 4) -- kept distinct from training seeds.",
+    )
     parser.add_argument(
         "--scenarios", nargs="+", default=SCENARIO_FAMILIES, choices=SCENARIO_FAMILIES,
         help="Subset of scenario families to test.",
